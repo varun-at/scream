@@ -73,6 +73,10 @@ class Scream(rumps.App):
 
     # ---- permissions + hotkey (retries until macOS permissions are granted) ----
     def _tick(self, _) -> None:
+        perms = (permissions.accessibility(), permissions.input_monitoring())
+        if perms != getattr(self, "_last_perms", None):
+            self._last_perms = perms
+            print(f"[scream] accessibility={perms[0]} input_monitoring={perms[1]}", file=sys.stderr)
         if not self.hotkey_ok:
             if permissions.keyboard_ready():
                 try:

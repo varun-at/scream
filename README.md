@@ -18,8 +18,8 @@ No subscription, no account with us, under 800 lines of Python.
 Scream checks GitHub Releases at launch and every 6 hours. When there's a newer version, the menu shows
 **⬆️ Update to x.y.z…**. It downloads the release, verifies its SHA-256 and the app's code signature,
 swaps itself in place and relaunches. Turn off with `"auto_update": false` in the config.
-Note: builds are ad-hoc signed (no Apple Developer ID), so macOS may ask you to re-grant the three
-permissions after an update.
+Builds are ad-hoc signed (no Apple Developer ID) with a fixed designated requirement (the bundle id),
+so macOS keeps your permissions across updates.
 
 ### Talk key
 Default is left Control. Pressing any other key while it's held (Ctrl+C, Ctrl+A...) cancels the recording,
