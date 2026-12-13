@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import os
 import sys
 import threading
 import time
@@ -9,7 +10,7 @@ import time
 import rumps
 from pynput import keyboard
 
-from scream import autostart, config, groq, hotkey, processing, system
+from scream import __version__, config, groq, hotkey, login, permissions, processing, system, updater
 from scream.audio import SILENCE_RMS, Recorder
 
 TAP_MAX = 0.25  # a press shorter than this counts as a "tap" (for double-tap lock)
@@ -37,21 +38,91 @@ class Scream(rumps.App):
             style_menu.add(item)
         self.ai_item = rumps.MenuItem("AI clean-up", callback=self._toggle_ai)
         self.ai_item.state = int(self.cfg["ai_clean"])
+        self.perm_item = rumps.MenuItem("Permissions OK", callback=lambda _: permissions.open_settings("accessibility"))
+        self.login_item = rumps.MenuItem("Launch at login", callback=self._toggle_login)
+        self.login_item.state = int(login.is_enabled())
+        self.pending_update: updater.Release | None = None
+        self._update_msg: str | None = None
+        self.hotkey_ok = False
+        self._update_item = None
         self.menu = [
             style_menu,
             self.ai_item,
             rumps.MenuItem("Copy last result", callback=self._copy_last),
             None,
+            self.perm_item,
             rumps.MenuItem("Set Groq API key…", callback=self._ask_key),
+            self.login_item,
+            rumps.MenuItem("Check for updates…", callback=lambda _: self._check_updates(manual=True)),
+            rumps.MenuItem(f"Scream {__version__}"),
             rumps.MenuItem("Open config file", callback=lambda _: system.subprocess.run(["open", str(config.CONFIG_PATH)])),
             rumps.MenuItem("Quit Scream", callback=lambda _: rumps.quit_application()),
         ]
-        try:
-            hotkey.start_listener(self.cfg["hotkey"], self._on_press, self._on_release, self._on_other)
-        except hotkey.HotkeyError as e:
-            self._notify(str(e))
-        self._asked_key = False
+        self._tick_timer = rumps.Timer(self._tick, 2)
+        self._tick_timer.start()
         rumps.Timer(self._first_run_check, 1).start()
+        threading.Thread(target=permissions.trigger_microphone_prompt, daemon=True).start()
+        if self.cfg["auto_update"] and updater.app_path():
+            rumps.Timer(lambda t: (t.stop(), self._check_updates()), 20).start()
+            rumps.Timer(lambda t: self._check_updates(), 6 * 3600).start()
+
+    # ---- permissions + hotkey (retries until macOS permissions are granted) ----
+    def _tick(self, _) -> None:
+        if not self.hotkey_ok:
+            if permissions.keyboard_ready():
+                try:
+                    hotkey.start_listener(self.cfg["hotkey"], self._on_press, self._on_release, self._on_other)
+                    self.hotkey_ok = True
+                except hotkey.HotkeyError as e:
+                    self._notify(str(e))
+            else:
+                permissions.request_all()
+        self.perm_item.title = "Permissions OK" if self.hotkey_ok else "⚠️ Grant Accessibility & Input Monitoring…"
+        if self.state == "idle":
+            self.title = IDLE if self.hotkey_ok else "⚠️"
+        if self.pending_update and not self._update_item:  # menu changes stay on the main thread
+            self._update_item = rumps.MenuItem(f"⬆️ Update to {self.pending_update.version}…", callback=self._do_update)
+            self.menu.insert_before("Check for updates…", self._update_item)
+        if self._update_msg:
+            msg, self._update_msg = self._update_msg, None
+            self._notify(msg)
+
+    def _toggle_login(self, item) -> None:
+        err = login.set_enabled(not item.state)
+        if err:
+            rumps.alert("Scream", err)
+        item.state = int(login.is_enabled())
+        if login.needs_approval():
+            rumps.alert("Scream", "Approve Scream in System Settings → General → Login Items.")
+
+    # ---- updates ----
+    def _check_updates(self, manual: bool = False) -> None:
+        def work() -> None:
+            try:
+                rel = updater.check()
+            except Exception as e:
+                self._update_msg = f"Update check failed: {e}" if manual else None
+                return
+            self.pending_update = rel
+            if rel is None:
+                self._update_msg = "You're on the latest version." if manual else None
+                return
+            self._update_msg = f"Scream {rel.version} is available. Click the menu to update."
+        threading.Thread(target=work, daemon=True).start()
+
+    def _do_update(self, _) -> None:
+        rel = self.pending_update
+        if not rel or not rumps.alert("Scream", f"Update to {rel.version}? Scream will restart.", ok="Update", cancel="Later"):
+            return
+        self.title = BUSY
+        def work() -> None:
+            try:
+                updater.install(rel)
+            except Exception as e:
+                self._update_msg = f"Update failed: {e}"
+                return
+            os._exit(0)  # the detached script swaps the app and relaunches it
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- menu callbacks ----
     def _pick_style(self, sid: str):
@@ -146,7 +217,7 @@ class Scream(rumps.App):
             if rms < SILENCE_RMS:
                 return self._notify("Heard nothing. Check your microphone.")
             if not self.cfg["groq_key"]:
-                return self._notify("No Groq key. Run `poetry run scream setup`.")
+                return self._notify("No Groq key. Click the menu bar icon → Set Groq API key.")
             hint = ", ".join(d["to"] for d in self.cfg["dictionary"])
             raw = groq.transcribe(self.cfg["groq_key"], wav, self.cfg["lang"], hint)
             if not raw:
@@ -189,12 +260,6 @@ def setup() -> None:
         print(f"Saved to {config.CONFIG_PATH} (readable only by you).")
 
 
-def install_autostart() -> None:
-    py = autostart.install()
-    print("Scream will now start automatically at login.")
-    print(f"Grant Microphone, Accessibility and Input Monitoring to this binary:\n  {py}")
-
-
 def preview_sounds() -> None:
     cfg = config.load()
     names = sorted(p.stem for p in system.SOUNDS_DIR.glob("*.aiff"))
@@ -217,14 +282,13 @@ def detect_key() -> None:
 
 
 def main() -> None:
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if getattr(sys, "frozen", False):  # packaged app: log to a file, not a terminal
+        log = open(os.path.expanduser("~/Library/Logs/scream.log"), "a", buffering=1)
+        sys.stdout = sys.stderr = log
+    args = [a for a in sys.argv[1:] if not a.startswith("-psn")]
+    cmd = args[0] if args else "run"
     if cmd == "setup":
         setup()
-    elif cmd == "install":
-        install_autostart()
-    elif cmd == "uninstall":
-        autostart.uninstall()
-        print("Autostart removed.")
     elif cmd == "sounds":
         preview_sounds()
     elif cmd == "detect-key":
@@ -232,7 +296,7 @@ def main() -> None:
     elif cmd == "run":
         Scream().run()
     else:
-        raise SystemExit("usage: scream [run|setup|install|uninstall|sounds|detect-key]")
+        raise SystemExit("usage: scream [run|setup|sounds|detect-key]")
 
 
 if __name__ == "__main__":

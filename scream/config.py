@@ -17,6 +17,7 @@ DEFAULTS: dict = {
     "ai_clean": True,
     "hands_free": True,  # double-tap the key to lock recording on
     "sounds": True,
+    "auto_update": True,  # check GitHub Releases for new versions
     "sound_volume": 0.12,  # 0.0 to 1.0; keep it low
     "sound_start": "Tink",  # any macOS system sound name, or "none". Preview: `scream sounds`
     "sound_stop": "Pop",

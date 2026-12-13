@@ -6,32 +6,38 @@ Hold a key, speak, release. Cleaned-up text is pasted at your cursor in any app.
 Transcription and clean-up use [Groq](https://console.groq.com/keys), whose free tier needs no credit card.
 No subscription, no account with us, under 800 lines of Python.
 
-## Setup
+## Install (the app)
+1. Download `Scream-<version>.zip` from the [latest release](https://github.com/varun-at/scream/releases/latest), unzip, and drag **Scream.app** to Applications.
+2. Open it. Because it isn't notarized by Apple, the first launch may need right-click → **Open**
+   (or System Settings → Privacy & Security → **Open Anyway**).
+3. Paste your free Groq key in the dialog (once).
+4. Allow **Microphone**, **Accessibility** and **Input Monitoring** when macOS asks (Scream asks for each). The menu-bar icon shows ⚠️ until the keyboard permissions are granted, then starts working with no restart.
+5. Menu-bar icon → **Launch at login** to start it automatically.
 
-```bash
-poetry install
-poetry run scream setup        # paste your free Groq key once (or just paste it in the dialog on first launch)
-poetry run scream              # starts the menu-bar app (🎙)
-```
-
-### macOS permissions (required)
-System Settings → Privacy & Security, then enable the app you launch from (Terminal / iTerm / your IDE) under:
-- **Microphone**
-- **Accessibility** (to paste) and **Input Monitoring** (to see the hotkey)
-
-Restart the terminal after granting.
+### Updates
+Scream checks GitHub Releases at launch and every 6 hours. When there's a newer version, the menu shows
+**⬆️ Update to x.y.z…**. It downloads the release, verifies its SHA-256 and the app's code signature,
+swaps itself in place and relaunches. Turn off with `"auto_update": false` in the config.
+Note: builds are ad-hoc signed (no Apple Developer ID), so macOS may ask you to re-grant the three
+permissions after an update.
 
 ### Talk key
 Default is left Control. Pressing any other key while it's held (Ctrl+C, Ctrl+A...) cancels the recording,
 so normal shortcuts still work. Change it with `hotkey` in the config (`fn`, `alt_r`, ...).
 For `fn`, set System Settings → Keyboard → "Press 🌐 key to" → Do Nothing.
 
-### Start at login (once)
+## Develop
 ```bash
-poetry run scream install     # remove with: poetry run scream uninstall
+poetry install
+poetry run scream            # run from source (grant permissions to your terminal app)
+poetry run pytest
+./scripts/build.sh           # builds dist/Scream.app and dist/Scream-<version>.zip (+ .sha256)
 ```
-Then grant Microphone, Accessibility and Input Monitoring to the Python binary it prints.
-Logs: `~/Library/Logs/scream.log`.
+**Release:** bump the version in `scream/__init__.py` and `pyproject.toml`, run `./scripts/build.sh`, then
+```bash
+gh release create vX.Y.Z dist/Scream-X.Y.Z.zip dist/Scream-X.Y.Z.zip.sha256 --title "Scream X.Y.Z" --notes "..."
+```
+The updater requires both files to be attached to the release.
 
 ## Use
 - **Hold left Control**, speak, release. Text is pasted.
@@ -61,7 +67,7 @@ poetry run pytest
 
 ## Notes
 Scream is an independent project and is not affiliated with Wispr Flow or Groq.
-macOS only. It currently runs from a terminal (or as a LaunchAgent via `scream install`), not as a packaged app.
+macOS 13+ only. Logs are in `~/Library/Logs/scream.log`. Not notarized.
 
 ## License
 MIT
