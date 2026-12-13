@@ -96,7 +96,7 @@ class Scream(rumps.App):
             self.perm_item.title = f"⚠️ Grant {'Accessibility' if not permissions.accessibility() else 'Input Monitoring'}…"
         if self.state == "idle":
             self._status("idle" if self.hotkey_ok else "warn")
-        if self.pending_update and not self._update_item:  # menu changes stay on the main thread
+        if self.pending_update and self._update_item is None:  # menu changes stay on the main thread
             self._update_item = rumps.MenuItem(f"⬆️ Update to {self.pending_update.version}…", callback=self._do_update)
             self.menu.insert_before("Check for updates…", self._update_item)
         if self._update_msg:
