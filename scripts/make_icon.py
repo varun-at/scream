@@ -31,10 +31,40 @@ def draw() -> Image.Image:
     return img
 
 
+def badge(img: Image.Image, color: tuple, glyph: str | None = None) -> Image.Image:
+    out = img.copy()
+    d = ImageDraw.Draw(out)
+    r = 230
+    cx, cy = SIZE - 230, SIZE - 230
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, 255))
+    d.ellipse((cx - r + 40, cy - r + 40, cx + r - 40, cy + r - 40), fill=color)
+    if glyph == "!":
+        d.rounded_rectangle((cx - 28, cy - 110, cx + 28, cy + 20), radius=28, fill="white")
+        d.ellipse((cx - 32, cy + 50, cx + 32, cy + 114), fill="white")
+    return out
+
+
+def menu_icons(base: Image.Image) -> None:
+    out = root / "menu"
+    out.mkdir(exist_ok=True)
+    faded = base.copy()
+    faded.putalpha(faded.getchannel("A").point(lambda a: int(a * 0.45)))
+    variants = {
+        "idle": base,
+        "rec": badge(base, (230, 40, 40)),
+        "locked": badge(base, (40, 120, 235)),
+        "busy": faded,
+        "warn": badge(base, (245, 160, 0), "!"),
+    }
+    for name, im in variants.items():
+        im.resize((88, 88), Image.LANCZOS).save(out / f"{name}.png")
+
+
 def main() -> None:
     iconset = root / "Scream.iconset"
     iconset.mkdir(parents=True, exist_ok=True)
     base = draw()
+    menu_icons(base)
     for s in (16, 32, 128, 256, 512):
         base.resize((s, s), Image.LANCZOS).save(iconset / f"icon_{s}x{s}.png")
         base.resize((s * 2, s * 2), Image.LANCZOS).save(iconset / f"icon_{s}x{s}@2x.png")

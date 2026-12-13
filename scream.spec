@@ -10,7 +10,7 @@ hidden = [
 a = Analysis(
     ["scream/__main__.py"],
     pathex=["."],
-    datas=collect_data_files("sounddevice") + collect_data_files("_sounddevice_data"),
+    datas=collect_data_files("sounddevice") + collect_data_files("_sounddevice_data") + [("assets/menu", "assets/menu")],
     hiddenimports=hidden,
     excludes=["tkinter", "pytest"],
 )

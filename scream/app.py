@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import rumps
 from pynput import keyboard
@@ -16,12 +17,14 @@ from scream.audio import SILENCE_RMS, Recorder
 TAP_MAX = 0.25  # a press shorter than this counts as a "tap" (for double-tap lock)
 DOUBLE_TAP = 0.6
 
-IDLE, REC, LOCKED, BUSY = "🎙", "🔴", "🔒", "⏳"
+_ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets" / "menu"
+ICONS = {n: str(_ASSETS / f"{n}.png") for n in ("idle", "rec", "locked", "busy", "warn")}
 
 
 class Scream(rumps.App):
     def __init__(self) -> None:
-        super().__init__("Scream", title=IDLE, quit_button=None)
+        super().__init__("Scream", icon=ICONS["idle"], template=False, quit_button=None)
+        self._shown = "idle"
         self.cfg = config.load()
         self.rec = Recorder()
         self.state = "idle"  # idle | hold | locked | busy
@@ -38,7 +41,7 @@ class Scream(rumps.App):
             style_menu.add(item)
         self.ai_item = rumps.MenuItem("AI clean-up", callback=self._toggle_ai)
         self.ai_item.state = int(self.cfg["ai_clean"])
-        self.perm_item = rumps.MenuItem("Permissions OK", callback=lambda _: permissions.open_settings("accessibility"))
+        self.perm_item = rumps.MenuItem("Permissions OK", callback=self._open_missing_permission)
         self.login_item = rumps.MenuItem("Launch at login", callback=self._toggle_login)
         self.login_item.state = int(login.is_enabled())
         self.pending_update: updater.Release | None = None
@@ -77,15 +80,31 @@ class Scream(rumps.App):
                     self._notify(str(e))
             else:
                 permissions.request_all()
-        self.perm_item.title = "Permissions OK" if self.hotkey_ok else "⚠️ Grant Accessibility & Input Monitoring…"
+        if self.hotkey_ok:
+            self.perm_item.title = "Permissions OK"
+        else:
+            self.perm_item.title = f"⚠️ Grant {'Accessibility' if not permissions.accessibility() else 'Input Monitoring'}…"
         if self.state == "idle":
-            self.title = IDLE if self.hotkey_ok else "⚠️"
+            self._status("idle" if self.hotkey_ok else "warn")
         if self.pending_update and not self._update_item:  # menu changes stay on the main thread
             self._update_item = rumps.MenuItem(f"⬆️ Update to {self.pending_update.version}…", callback=self._do_update)
             self.menu.insert_before("Check for updates…", self._update_item)
         if self._update_msg:
             msg, self._update_msg = self._update_msg, None
             self._notify(msg)
+
+    def _open_missing_permission(self, _) -> None:
+        if not permissions.accessibility():
+            permissions.open_settings("accessibility")
+        elif not permissions.input_monitoring():
+            permissions.input_monitoring(request=True)  # adds Scream to the Input Monitoring list
+            permissions.open_settings("input")
+
+    def _status(self, name: str) -> None:
+        """Menu-bar icon for the current state: idle, rec, locked, busy or warn."""
+        if name != self._shown:
+            self._shown = name
+            self.icon = ICONS[name]
 
     def _toggle_login(self, item) -> None:
         err = login.set_enabled(not item.state)
@@ -114,7 +133,7 @@ class Scream(rumps.App):
         rel = self.pending_update
         if not rel or not rumps.alert("Scream", f"Update to {rel.version}? Scream will restart.", ok="Update", cancel="Later"):
             return
-        self.title = BUSY
+        self._status("busy")
         def work() -> None:
             try:
                 updater.install(rel)
@@ -168,7 +187,7 @@ class Scream(rumps.App):
         """A different key was pressed while the talk key is held (e.g. Ctrl+C): cancel."""
         if self.state == "hold":
             self.rec.stop()
-            self.state, self.title = "idle", IDLE
+            self.state = "idle"; self._status("idle")
 
     def _on_release(self) -> None:
         if self.state != "hold":
@@ -177,12 +196,12 @@ class Scream(rumps.App):
         if held < TAP_MAX:  # a tap, not a hold
             now = time.monotonic()
             if self.cfg["hands_free"] and now - self.last_tap < DOUBLE_TAP:
-                self.state, self.title = "locked", LOCKED  # double-tap: keep recording
+                self.state = "locked"; self._status("locked")  # double-tap: keep recording
                 self.last_tap = 0.0
             else:
                 self.last_tap = now
                 self.rec.stop()  # discard
-                self.state, self.title = "idle", IDLE
+                self.state = "idle"; self._status("idle")
             return
         self._stop_and_process()
 
@@ -192,7 +211,7 @@ class Scream(rumps.App):
         except Exception as e:  # mic permission, no device, ...
             self._notify(f"Microphone unavailable: {e}")
             return
-        self.state, self.title, self.press_t = "hold", REC, time.monotonic()
+        self.state, self.press_t = "hold", time.monotonic(); self._status("rec")
         if self.cfg["sounds"]:
             # Only after a real hold, so quick taps and shortcuts (Ctrl+C) stay silent.
             t = self.press_t
@@ -200,7 +219,7 @@ class Scream(rumps.App):
 
     def _stop_and_process(self) -> None:
         wav, secs, rms = self.rec.stop()
-        self.state, self.title = "busy", BUSY
+        self.state = "busy"; self._status("busy")
         if self.cfg["sounds"]:
             self._chime(self.cfg["sound_stop"])
         threading.Thread(target=self._process, args=(wav, secs, rms), daemon=True).start()
@@ -239,7 +258,7 @@ class Scream(rumps.App):
         except Exception as e:
             self._notify(f"Something went wrong: {e}")
         finally:
-            self.state, self.title = "idle", IDLE
+            self.state = "idle"; self._status("idle")
 
     @staticmethod
     def _notify(msg: str) -> None:
