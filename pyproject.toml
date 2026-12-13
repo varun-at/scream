@@ -1,0 +1,25 @@
+[tool.poetry]
+name = "scream-mac"
+version = "0.1.0"
+description = "Hold-to-talk voice dictation for macOS, powered by Groq"
+authors = []
+readme = "README.md"
+packages = [{ include = "scream" }]
+
+[tool.poetry.dependencies]
+python = ">=3.12,<3.13"
+pynput = "^1.7.7"
+sounddevice = "^0.5.0"
+numpy = "^2.0"
+requests = "^2.32"
+rumps = "^0.4.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.0"
+
+[tool.poetry.scripts]
+scream = "scream.app:main"
+
+[build-system]
+requires = ["poetry-core>=1.9.0"]
+build-backend = "poetry.core.masonry.api"

@@ -1,0 +1,239 @@
+"""Scream for Mac: menu-bar app. Hold the hotkey, speak, release; text is pasted at the cursor."""
+from __future__ import annotations
+
+import getpass
+import sys
+import threading
+import time
+
+import rumps
+from pynput import keyboard
+
+from scream import autostart, config, groq, hotkey, processing, system
+from scream.audio import SILENCE_RMS, Recorder
+
+TAP_MAX = 0.25  # a press shorter than this counts as a "tap" (for double-tap lock)
+DOUBLE_TAP = 0.6
+
+IDLE, REC, LOCKED, BUSY = "🎙", "🔴", "🔒", "⏳"
+
+
+class Scream(rumps.App):
+    def __init__(self) -> None:
+        super().__init__("Scream", title=IDLE, quit_button=None)
+        self.cfg = config.load()
+        self.rec = Recorder()
+        self.state = "idle"  # idle | hold | locked | busy
+        self.press_t = 0.0
+        self.last_tap = 0.0
+        self.last_result = ""
+
+        self.style_items: dict[str, rumps.MenuItem] = {}
+        style_menu = rumps.MenuItem("Style")
+        for sid, spec in processing.STYLES.items():
+            item = rumps.MenuItem(spec["name"], callback=self._pick_style(sid))
+            item.state = int(sid == self.cfg["style"])
+            self.style_items[sid] = item
+            style_menu.add(item)
+        self.ai_item = rumps.MenuItem("AI clean-up", callback=self._toggle_ai)
+        self.ai_item.state = int(self.cfg["ai_clean"])
+        self.menu = [
+            style_menu,
+            self.ai_item,
+            rumps.MenuItem("Copy last result", callback=self._copy_last),
+            None,
+            rumps.MenuItem("Set Groq API key…", callback=self._ask_key),
+            rumps.MenuItem("Open config file", callback=lambda _: system.subprocess.run(["open", str(config.CONFIG_PATH)])),
+            rumps.MenuItem("Quit Scream", callback=lambda _: rumps.quit_application()),
+        ]
+        try:
+            hotkey.start_listener(self.cfg["hotkey"], self._on_press, self._on_release, self._on_other)
+        except hotkey.HotkeyError as e:
+            self._notify(str(e))
+        self._asked_key = False
+        rumps.Timer(self._first_run_check, 1).start()
+
+    # ---- menu callbacks ----
+    def _pick_style(self, sid: str):
+        def cb(_):
+            self.cfg["style"] = sid
+            config.save(self.cfg)
+            for k, it in self.style_items.items():
+                it.state = int(k == sid)
+        return cb
+
+    def _toggle_ai(self, item) -> None:
+        item.state = not item.state
+        self.cfg["ai_clean"] = bool(item.state)
+        config.save(self.cfg)
+
+    def _first_run_check(self, timer) -> None:
+        timer.stop()
+        if not self.cfg["groq_key"]:
+            self._ask_key(None)
+
+    def _ask_key(self, _) -> None:
+        w = rumps.Window(
+            "Paste your free Groq API key (console.groq.com/keys). It is saved once and kept private.",
+            "Scream", "", ok="Save", cancel="Cancel", dimensions=(340, 24), secure=True,
+        )
+        r = w.run()
+        if r.clicked and r.text.strip():
+            self.cfg["groq_key"] = r.text.strip()
+            config.save(self.cfg)
+
+    def _copy_last(self, _) -> None:
+        if self.last_result:
+            system.set_clipboard(self.last_result)
+
+    # ---- hotkey state machine ----
+    def _on_press(self) -> None:
+        if self.state == "idle":
+            self._start()
+        elif self.state == "locked":
+            self._stop_and_process()
+
+    def _on_other(self) -> None:
+        """A different key was pressed while the talk key is held (e.g. Ctrl+C): cancel."""
+        if self.state == "hold":
+            self.rec.stop()
+            self.state, self.title = "idle", IDLE
+
+    def _on_release(self) -> None:
+        if self.state != "hold":
+            return
+        held = time.monotonic() - self.press_t
+        if held < TAP_MAX:  # a tap, not a hold
+            now = time.monotonic()
+            if self.cfg["hands_free"] and now - self.last_tap < DOUBLE_TAP:
+                self.state, self.title = "locked", LOCKED  # double-tap: keep recording
+                self.last_tap = 0.0
+            else:
+                self.last_tap = now
+                self.rec.stop()  # discard
+                self.state, self.title = "idle", IDLE
+            return
+        self._stop_and_process()
+
+    def _start(self) -> None:
+        try:
+            self.rec.start()
+        except Exception as e:  # mic permission, no device, ...
+            self._notify(f"Microphone unavailable: {e}")
+            return
+        self.state, self.title, self.press_t = "hold", REC, time.monotonic()
+        if self.cfg["sounds"]:
+            # Only after a real hold, so quick taps and shortcuts (Ctrl+C) stay silent.
+            t = self.press_t
+            threading.Timer(0.25, lambda: self.state == "hold" and self.press_t == t and self._chime(self.cfg["sound_start"])).start()
+
+    def _stop_and_process(self) -> None:
+        wav, secs, rms = self.rec.stop()
+        self.state, self.title = "busy", BUSY
+        if self.cfg["sounds"]:
+            self._chime(self.cfg["sound_stop"])
+        threading.Thread(target=self._process, args=(wav, secs, rms), daemon=True).start()
+
+    def _chime(self, name: str) -> None:
+        if name.lower() != "none":
+            system.sound(name, self.cfg["sound_volume"])
+
+    # ---- pipeline ----
+    def _process(self, wav: bytes, secs: float, rms: float) -> None:
+        try:
+            if secs < 0.4:
+                return self._notify("Too short. Hold a bit longer.")
+            if rms < SILENCE_RMS:
+                return self._notify("Heard nothing. Check your microphone.")
+            if not self.cfg["groq_key"]:
+                return self._notify("No Groq key. Run `poetry run scream setup`.")
+            hint = ", ".join(d["to"] for d in self.cfg["dictionary"])
+            raw = groq.transcribe(self.cfg["groq_key"], wav, self.cfg["lang"], hint)
+            if not raw:
+                return self._notify("Heard nothing.")
+            instruction = processing.wake_match(raw, self.cfg["wake"])
+            if instruction is not None:  # Command Mode
+                selection = system.grab_selection()
+                out = processing.command_mode(self.cfg["groq_key"], instruction, selection)
+                enter = False
+            else:
+                out, enter = processing.process(raw, self.cfg)
+            self.last_result = out
+            system.paste(out)
+            if enter:
+                time.sleep(0.1)
+                system.press_enter()
+        except groq.GroqError as e:
+            self._notify(f"Groq error: {e}")
+        except Exception as e:
+            self._notify(f"Something went wrong: {e}")
+        finally:
+            self.state, self.title = "idle", IDLE
+
+    @staticmethod
+    def _notify(msg: str) -> None:
+        print(f"[scream] {msg}", file=sys.stderr)
+        try:
+            rumps.notification("Scream", "", msg)
+        except Exception:
+            pass
+
+
+def setup() -> None:
+    cfg = config.load()
+    print("Get a free key at https://console.groq.com/keys")
+    key = getpass.getpass("Paste your Groq API key (hidden): ").strip()
+    if key:
+        cfg["groq_key"] = key
+        config.save(cfg)
+        print(f"Saved to {config.CONFIG_PATH} (readable only by you).")
+
+
+def install_autostart() -> None:
+    py = autostart.install()
+    print("Scream will now start automatically at login.")
+    print(f"Grant Microphone, Accessibility and Input Monitoring to this binary:\n  {py}")
+
+
+def preview_sounds() -> None:
+    cfg = config.load()
+    names = sorted(p.stem for p in system.SOUNDS_DIR.glob("*.aiff"))
+    print(f"Playing each sound at volume {cfg['sound_volume']}. Pick names for sound_start / sound_stop in {config.CONFIG_PATH}\n")
+    for n in names:
+        print(f"  {n}")
+        system.sound(n, cfg["sound_volume"])
+        time.sleep(1.3)
+
+
+def detect_key() -> None:
+    print("Press the key you want to use as the talk key (Ctrl+C to quit)...")
+
+    def on_press(k):
+        name = getattr(k, "name", None) or getattr(k, "char", None)
+        print(f"  key name: {name}   (put this in `hotkey` in {config.CONFIG_PATH})")
+
+    with keyboard.Listener(on_press=on_press) as l:
+        l.join()
+
+
+def main() -> None:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "setup":
+        setup()
+    elif cmd == "install":
+        install_autostart()
+    elif cmd == "uninstall":
+        autostart.uninstall()
+        print("Autostart removed.")
+    elif cmd == "sounds":
+        preview_sounds()
+    elif cmd == "detect-key":
+        detect_key()
+    elif cmd == "run":
+        Scream().run()
+    else:
+        raise SystemExit("usage: scream [run|setup|install|uninstall|sounds|detect-key]")
+
+
+if __name__ == "__main__":
+    main()
