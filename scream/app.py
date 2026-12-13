@@ -47,6 +47,7 @@ class Scream(rumps.App):
         self.pending_update: updater.Release | None = None
         self._update_msg: str | None = None
         self.hotkey_ok = False
+        self._asked_perms = False
         self._update_item = None
         self.menu = [
             style_menu,
@@ -78,7 +79,8 @@ class Scream(rumps.App):
                     self.hotkey_ok = True
                 except hotkey.HotkeyError as e:
                     self._notify(str(e))
-            else:
+            elif not self._asked_perms:  # ask once per launch; the menu item reopens Settings later
+                self._asked_perms = True
                 permissions.request_all()
         if self.hotkey_ok:
             self.perm_item.title = "Permissions OK"
