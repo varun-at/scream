@@ -29,3 +29,12 @@ def test_dict_and_snippet_offline():
 def test_need_ai_trigger():
     assert p.NEED_AI.search("coffee at 2 actually 3")
     assert not p.NEED_AI.search("send it tomorrow")
+
+
+def test_trailing_space():
+    out, _ = p.process("send it tomorrow", CFG)
+    assert out == "Send it tomorrow. "
+    out, enter = p.process("send it tomorrow press enter", CFG)
+    assert enter and not out.endswith(" ")
+    out, _ = p.process("send it tomorrow", {**CFG, "trailing_space": False})
+    assert out == "Send it tomorrow."

@@ -16,6 +16,7 @@ DEFAULTS: dict = {
     "wake": "Scream",
     "ai_clean": True,
     "hands_free": True,  # double-tap the key to lock recording on
+    "trailing_space": True,  # add a space after pasted text so the next sentence follows cleanly
     "sounds": True,
     "auto_update": True,  # check GitHub Releases for new versions
     "sound_volume": 0.12,  # 0.0 to 1.0; keep it low

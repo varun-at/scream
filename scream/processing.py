@@ -176,4 +176,8 @@ def process(raw: str, cfg: dict) -> tuple[str, bool]:
             out = apply_dictionary(groq.chat(cfg["groq_key"], prompt, big=spec["big"]), cfg["dictionary"])
         except groq.GroqError:
             out = basic_clean(s)
-    return fix_tokens(out) + trail, enter
+    out = fix_tokens(out) + trail
+    # Leave a space after the text so the next dictation doesn't run into the period.
+    if cfg.get("trailing_space", True) and not enter and out and not out[-1].isspace():
+        out += " "
+    return out, enter
