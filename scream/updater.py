@@ -43,7 +43,7 @@ def app_path() -> Path | None:
 
 
 def check() -> Release | None:
-    r = requests.get(API, headers={"Accept": "application/vnd.github+json", "User-Agent": "scream-updater"}, timeout=10)
+    r = requests.get(API, headers={"Accept": "application/vnd.github+json", "User-Agent": "scream-updater"}, timeout=(5, 10))
     r.raise_for_status()
     data = r.json()
     version = data["tag_name"].lstrip("v")
@@ -60,7 +60,7 @@ def _download(url: str, dest: Path) -> None:
     host = re.match(r"https://([^/]+)/", url)
     if not host or not host.group(1).endswith(ALLOWED_HOSTS):
         raise RuntimeError("Refusing to download from an unexpected host.")
-    with requests.get(url, stream=True, timeout=60, headers={"User-Agent": "scream-updater"}) as r:
+    with requests.get(url, stream=True, timeout=(5, 60), headers={"User-Agent": "scream-updater"}) as r:
         r.raise_for_status()
         with open(dest, "wb") as f:
             for chunk in r.iter_content(1 << 20):
