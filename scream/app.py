@@ -48,6 +48,7 @@ class Scream(rumps.App):
         self._update_msg: str | None = None
         self.hotkey_ok = False
         self._asked_perms = False
+        self._asked_input = False
         self._update_item = None
         self.menu = [
             style_menu,
@@ -79,6 +80,9 @@ class Scream(rumps.App):
                     self.hotkey_ok = True
                 except hotkey.HotkeyError as e:
                     self._notify(str(e))
+            elif permissions.accessibility() and not self._asked_input:
+                self._asked_input = True  # Accessibility is done; now ask for Input Monitoring on its own
+                permissions.input_monitoring(request=True)
             elif not self._asked_perms:  # ask once per launch; the menu item reopens Settings later
                 self._asked_perms = True
                 permissions.request_all()
