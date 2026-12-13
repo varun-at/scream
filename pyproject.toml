@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "scream-mac"
-version = "0.2.0"
+version = "0.2.1"
 description = "Hold-to-talk voice dictation for macOS, powered by Groq"
 authors = []
 readme = "README.md"
